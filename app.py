@@ -1,6 +1,8 @@
 import os
 import subprocess
 import json
+import warnings
+warnings.filterwarnings("ignore", category=DeprecationWarning)
 from flask import Flask, render_template, request, jsonify, send_file
 from pytubefix import YouTube
 from pytubefix.cli import on_progress

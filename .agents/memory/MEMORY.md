@@ -1,0 +1,2 @@
+- [TubeFetch setup](tubefetch-setup.md) — Node.js/TypeScript server (TubeFetch) is the main app on port 5000; Python Flask (app.py) kept as secondary PO-token helper
+- [pytubefix deprecation](pytubefix-deprecation.md) — use_po_token=True and po_token_verifier both deprecated in v10.x; suppress with warnings.filterwarnings; use po_token_verifier callback pattern only
