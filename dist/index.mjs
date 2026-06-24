@@ -69023,35 +69023,6 @@ async function fetchFromPython(youtubeUrl) {
     return null;
   }
 }
-var _ytdlExec = null;
-function getYtdlExec() {
-  if (!_ytdlExec) {
-    const { create } = _require("youtube-dl-exec");
-    _ytdlExec = create(YTDLP_BIN);
-  }
-  return _ytdlExec;
-}
-async function fetchWithClient(youtubeUrl, playerClient) {
-  try {
-    const exec = getYtdlExec();
-    const data = await exec(youtubeUrl, {
-      dumpSingleJson: true,
-      noPlaylist: true,
-      quiet: true,
-      noWarnings: true,
-      extractorArgs: `youtube:player_client=${playerClient}`
-    });
-    if (!data?.formats?.length) return null;
-    return {
-      title: data.title,
-      thumbnail: data.thumbnail,
-      duration: data.duration,
-      formats: data.formats
-    };
-  } catch {
-    return null;
-  }
-}
 var _ytDlp = null;
 function getYtDlp() {
   if (!_ytDlp) {
@@ -69087,20 +69058,6 @@ async function fetchDownloadLinks(youtubeUrl, baseUrl) {
       55e3,
       "python-downloader"
     ).catch(() => null);
-    if (!metadata?.formats?.length) {
-      metadata = await withTimeout(
-        fetchWithClient(youtubeUrl, "mweb"),
-        3e4,
-        "ytdlp-mweb"
-      ).catch(() => null);
-    }
-    if (!metadata?.formats?.length) {
-      metadata = await withTimeout(
-        fetchWithClient(youtubeUrl, "tv_embedded"),
-        3e4,
-        "ytdlp-tv_embedded"
-      ).catch(() => null);
-    }
     if (!metadata?.formats?.length) {
       const ytDlp = getYtDlp();
       metadata = await withTimeout(

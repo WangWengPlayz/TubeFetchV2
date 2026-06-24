@@ -24,7 +24,6 @@ async function buildAll() {
     logLevel: "info",
     external: [
       "*.node",
-      "youtube-dl-exec",
       "ytdlp-nodejs",
       "yt-search",
       "sharp",

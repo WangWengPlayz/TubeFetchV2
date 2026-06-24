@@ -64,6 +64,13 @@ const _distDir = dirname(fileURLToPath(import.meta.url));
 const YTDLP_BIN = resolve(_distDir, "..", "bin", "yt-dlp");
 
 // ── Python downloader sidecar ─────────────────────────────────────────────────
+// Primary engine. Internal fallback chain handled entirely in downloader_service.py:
+//   1. yt-dlp tv_embedded client  (31 formats, strong bot bypass, no PO token needed)
+//   2. yt-dlp android client      (5 formats, reliable bypass, no PO token needed)
+//   3. pytubefix + PO token       (Ali-Kazzazi: youtube-po-token-generator + pytubefix)
+//   4. pytubefix without PO token
+//   5. yt-dlp web + PO token
+//   6. yt-dlp bare
 const PY_PORT = process.env.PY_PORT ?? "8001";
 const PY_BASE = `http://127.0.0.1:${PY_PORT}`;
 
@@ -82,47 +89,6 @@ async function fetchFromPython(youtubeUrl: string): Promise<YtMetadata | null> {
       formats?: YtFormat[];
     };
     if (!data.ok || !data.formats?.length) return null;
-    return {
-      title: data.title,
-      thumbnail: data.thumbnail,
-      duration: data.duration,
-      formats: data.formats,
-    };
-  } catch {
-    return null;
-  }
-}
-
-// ── youtube-dl-exec with mweb/tv_embedded client (bot-detection bypass) ───────
-// Uses our existing yt-dlp binary via youtube-dl-exec's create() API.
-// player_client=mweb and tv_embedded bypass YouTube bot detection because:
-//   • Mobile/TV clients receive far less bot-detection scrutiny than desktop web
-//   • No PO token required — these clients don't trigger the token challenge
-//   • Streams returned are the same CDN URLs, just with a different auth path
-let _ytdlExec: ((url: string, opts: Record<string, unknown>) => Promise<unknown>) | null = null;
-
-function getYtdlExec() {
-  if (!_ytdlExec) {
-    const { create } = _require("youtube-dl-exec") as {
-      create: (bin: string) => (url: string, opts: Record<string, unknown>) => Promise<unknown>;
-    };
-    _ytdlExec = create(YTDLP_BIN);
-  }
-  return _ytdlExec;
-}
-
-async function fetchWithClient(youtubeUrl: string, playerClient: "android" | "tv_embedded"): Promise<YtMetadata | null> {
-  try {
-    const exec = getYtdlExec();
-    const data = (await exec(youtubeUrl, {
-      dumpSingleJson: true,
-      noPlaylist: true,
-      quiet: true,
-      noWarnings: true,
-      extractorArgs: `youtube:player_client=${playerClient}`,
-    })) as YtMetadata & { formats?: YtFormat[] };
-
-    if (!data?.formats?.length) return null;
     return {
       title: data.title,
       thumbnail: data.thumbnail,
@@ -185,36 +151,16 @@ export async function fetchDownloadLinks(
   baseUrl: string,
 ): Promise<DownloadLinks> {
   try {
-    // 1. Primary: Python sidecar
-    //    Internal chain: pytubefix+PO → yt-dlp mweb → yt-dlp tv_embedded
-    //                  → pytubefix bare → yt-dlp web+PO → yt-dlp bare
+    // 1. Primary: Python sidecar (downloader_service.py)
+    //    Implements the Ali-Kazzazi technique: youtube-po-token-generator + pytubefix + ffmpeg
+    //    Full internal fallback chain: tv_embedded → android → pytubefix+PO → pytubefix → yt-dlp+PO → bare
     let metadata: YtMetadata | null = await withTimeout(
       fetchFromPython(youtubeUrl),
       55_000,
       "python-downloader",
     ).catch(() => null);
 
-    // 2. youtube-dl-exec + mweb client
-    //    Mobile web client bypasses bot detection without a PO token.
-    //    Uses our existing yt-dlp binary via the youtube-dl-exec create() API.
-    if (!metadata?.formats?.length) {
-      metadata = await withTimeout(
-        fetchWithClient(youtubeUrl, "mweb"),
-        30_000,
-        "ytdlp-mweb",
-      ).catch(() => null);
-    }
-
-    // 3. youtube-dl-exec + tv_embedded client (second clean bypass)
-    if (!metadata?.formats?.length) {
-      metadata = await withTimeout(
-        fetchWithClient(youtubeUrl, "tv_embedded"),
-        30_000,
-        "ytdlp-tv_embedded",
-      ).catch(() => null);
-    }
-
-    // 4. ytdlp-nodejs — plain binary call, absolute last resort
+    // 2. ytdlp-nodejs — plain binary call, last resort if Python sidecar is unavailable
     if (!metadata?.formats?.length) {
       const ytDlp = getYtDlp();
       metadata = await withTimeout(
@@ -270,7 +216,7 @@ export async function fetchDownloadLinks(
         continue;
       }
 
-      // Video-only + merge with best audio
+      // Video-only + merge with best audio (ffmpeg muxing, Ali-Kazzazi technique)
       const videoOnly =
         formats.find(
           (f) =>

@@ -1,2 +1,4 @@
-- [TubeFetch setup](tubefetch-setup.md) — Node.js/TypeScript server (TubeFetch) is the main app on port 5000; Python Flask (app.py) kept as secondary PO-token helper
+- [TubeFetch setup](tubefetch-setup.md) — Node.js/TypeScript server (TubeFetch) on port 5000; Python Flask sidecar (downloader_service.py) on port 8001 via gunicorn 4 workers
 - [pytubefix deprecation](pytubefix-deprecation.md) — use_po_token=True and po_token_verifier both deprecated in v10.x; suppress with warnings.filterwarnings; use po_token_verifier callback pattern only
+- [Project origins](project-origins.md) — combined from Ali-Kazzazi (PO token + ffmpeg technique) and WangWengPlayz/TubeFetch_beta (Express API shell); youtube-dl-exec must NOT be used
+- [yt-dlp working clients](ytdlp-clients.md) — tv_embedded (31 fmts) and android (5 fmts) bypass bot detection; mweb/ios/web_embedded fail with "format not available" on yt-dlp 2026.06.09
