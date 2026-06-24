@@ -1,8 +1,6 @@
 import os
 import subprocess
-import threading
 import json
-import re
 from flask import Flask, render_template, request, jsonify, send_file
 from pytubefix import YouTube
 from pytubefix.cli import on_progress
@@ -12,33 +10,25 @@ app = Flask(__name__)
 DOWNLOAD_DIR = os.path.join(os.path.dirname(__file__), "downloads")
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
-def generate_po_token():
+
+def po_token_verifier():
+    """Callback for pytubefix po_token_verifier — runs the generator and returns (visitor_data, po_token)."""
     try:
         result = subprocess.run(
             ["youtube-po-token-generator"],
             capture_output=True, text=True, timeout=30
         )
-        output = result.stdout + result.stderr
-        visitor_data = ""
-        po_token = ""
-        for line in output.splitlines():
-            if "visitorData" in line or "visitor_data" in line:
-                match = re.search(r'["\']?([\w%+-]{20,})["\']?', line.split(":")[-1])
-                if match:
-                    visitor_data = match.group(1)
-            if "poToken" in line or "po_token" in line:
-                match = re.search(r'["\']?([\w%+-]{20,})["\']?', line.split(":")[-1])
-                if match:
-                    po_token = match.group(1)
-        try:
-            data = json.loads(output)
-            visitor_data = data.get("visitorData", visitor_data)
-            po_token = data.get("poToken", po_token)
-        except Exception:
-            pass
-        return visitor_data, po_token, output
-    except Exception as e:
-        return "", "", str(e)
+        output = (result.stdout or "").strip()
+        data = json.loads(output)
+        return data.get("visitorData", ""), data.get("poToken", "")
+    except Exception:
+        return "", ""
+
+
+def build_yt(url, use_po_token=False):
+    if use_po_token:
+        return YouTube(url, po_token_verifier=po_token_verifier)
+    return YouTube(url)
 
 
 @app.route("/")
@@ -50,17 +40,13 @@ def index():
 def get_info():
     data = request.get_json()
     url = data.get("url", "").strip()
-    use_po_token = data.get("use_po_token", False)
+    use_po = data.get("use_po_token", False)
 
     if not url:
         return jsonify({"error": "No URL provided"}), 400
 
     try:
-        if use_po_token:
-            visitor_data, po_token, raw = generate_po_token()
-            yt = YouTube(url, use_po_token=True)
-        else:
-            yt = YouTube(url, on_progress_callback=on_progress)
+        yt = build_yt(url, use_po)
 
         streams = []
         for i, s in enumerate(yt.streams):
@@ -71,8 +57,10 @@ def get_info():
                 "resolution": getattr(s, "resolution", None),
                 "abr": getattr(s, "abr", None),
                 "fps": getattr(s, "fps", None),
-                "type": "video+audio" if s.includes_audio_track and s.includes_video_track
-                        else ("video" if s.includes_video_track else "audio"),
+                "type": (
+                    "video+audio" if s.includes_audio_track and s.includes_video_track
+                    else ("video" if s.includes_video_track else "audio")
+                ),
                 "filesize": s.filesize_approx,
                 "codecs": s.codecs,
             })
@@ -93,21 +81,17 @@ def download_stream():
     data = request.get_json()
     url = data.get("url", "").strip()
     stream_index = data.get("stream_index")
-    use_po_token = data.get("use_po_token", False)
+    use_po = data.get("use_po_token", False)
 
     if not url or stream_index is None:
         return jsonify({"error": "Missing url or stream_index"}), 400
 
     try:
-        if use_po_token:
-            yt = YouTube(url, use_po_token=True)
-        else:
-            yt = YouTube(url)
-
+        yt = build_yt(url, use_po)
         stream = yt.streams[stream_index]
         filepath = stream.download(output_path=DOWNLOAD_DIR)
         filename = os.path.basename(filepath)
-        return jsonify({"success": True, "filename": filename, "path": filepath})
+        return jsonify({"success": True, "filename": filename})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
