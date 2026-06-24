@@ -1,5 +1,6 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import { spawn } from "child_process";
+import { ffmpegSlotAvailable, ffmpegAcquire, ffmpegRelease } from "../lib/ffmpeg-semaphore";
 
 const router: IRouter = Router();
 
@@ -42,6 +43,13 @@ router.get("/merge", (req: Request, res: Response) => {
     return;
   }
 
+  if (!ffmpegSlotAvailable()) {
+    res.status(503)
+      .setHeader("Retry-After", "5")
+      .json({ error: "Server busy — too many active merges. Retry in a few seconds." });
+    return;
+  }
+
   const filename = rawTitle
     ? `${sanitizeFilename(rawTitle)}.mp4`
     : "video.mp4";
@@ -53,8 +61,6 @@ router.get("/merge", (req: Request, res: Response) => {
   );
   res.setHeader("Access-Control-Allow-Origin", "*");
 
-  // Build ffmpeg args — include duration hint when available so the
-  // fragmented MP4 moov declares the correct length instead of "?"
   const ffmpegArgs: string[] = [
     "-headers", YT_HEADERS,
     "-i", videoUrl,
@@ -74,16 +80,18 @@ router.get("/merge", (req: Request, res: Response) => {
     "pipe:1",
   );
 
+  ffmpegAcquire();
   const ffmpeg = spawn("ffmpeg", ffmpegArgs);
 
   ffmpeg.stdout.pipe(res);
   ffmpeg.stderr.on("data", () => {});
   ffmpeg.on("error", () => {
+    ffmpegRelease();
     if (!res.headersSent) res.status(500).end();
   });
-  ffmpeg.on("close", () => {});
+  ffmpeg.on("close", () => { ffmpegRelease(); });
 
-  req.on("close", () => ffmpeg.kill("SIGKILL"));
+  req.on("close", () => { ffmpeg.kill("SIGKILL"); });
 });
 
 export default router;

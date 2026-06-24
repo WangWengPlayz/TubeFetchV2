@@ -3,6 +3,7 @@ import https from "https";
 import http from "http";
 import { spawn } from "child_process";
 import { lookupUrl } from "../lib/url-store";
+import { ffmpegSlotAvailable, ffmpegAcquire, ffmpegRelease } from "../lib/ffmpeg-semaphore";
 
 const router: IRouter = Router();
 
@@ -96,7 +97,14 @@ router.get("/dl/:token", (req: Request, res: Response) => {
     return;
   }
 
-  // type === "merge"
+  // type === "merge" — guard concurrent ffmpeg processes
+  if (!ffmpegSlotAvailable()) {
+    res.status(503)
+      .setHeader("Retry-After", "5")
+      .json({ error: "Server busy — too many active merges. Retry in a few seconds." });
+    return;
+  }
+
   const { v: videoUrl, a: audioUrl, title, dur } = entry;
 
   const filename = title ? `${sanitizeFilename(title)}.mp4` : "video.mp4";
@@ -108,7 +116,6 @@ router.get("/dl/:token", (req: Request, res: Response) => {
   );
   res.setHeader("Access-Control-Allow-Origin", "*");
 
-  // Minimize probe/analysis time to reduce startup delay, then stream
   const ffmpegArgs: string[] = [
     "-loglevel", "error",
     "-probesize", "32",
@@ -133,16 +140,18 @@ router.get("/dl/:token", (req: Request, res: Response) => {
     "pipe:1",
   );
 
+  ffmpegAcquire();
   const ffmpeg = spawn("ffmpeg", ffmpegArgs);
 
   ffmpeg.stdout.pipe(res);
   ffmpeg.stderr.on("data", () => {});
   ffmpeg.on("error", () => {
+    ffmpegRelease();
     if (!res.headersSent) res.status(500).end();
   });
-  ffmpeg.on("close", () => {});
+  ffmpeg.on("close", () => { ffmpegRelease(); });
 
-  req.on("close", () => ffmpeg.kill("SIGKILL"));
+  req.on("close", () => { ffmpeg.kill("SIGKILL"); });
 });
 
 export default router;

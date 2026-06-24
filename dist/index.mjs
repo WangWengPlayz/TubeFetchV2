@@ -69836,6 +69836,21 @@ var proxy_default = router7;
 // src/routes/merge.ts
 var import_express8 = __toESM(require_express2(), 1);
 import { spawn } from "child_process";
+
+// src/lib/ffmpeg-semaphore.ts
+var MAX_CONCURRENT = parseInt(process.env["MAX_FFMPEG_CONCURRENT"] ?? "6", 10);
+var _active = 0;
+function ffmpegSlotAvailable() {
+  return _active < MAX_CONCURRENT;
+}
+function ffmpegAcquire() {
+  _active++;
+}
+function ffmpegRelease() {
+  if (_active > 0) _active--;
+}
+
+// src/routes/merge.ts
 var router8 = (0, import_express8.Router)();
 var ALLOWED_HOST = /^[a-z0-9-]+\.googlevideo\.com$/;
 function isAllowedUrl2(raw) {
@@ -69860,6 +69875,10 @@ router8.get("/merge", (req, res) => {
   }
   if (!isAllowedUrl2(videoUrl) || !isAllowedUrl2(audioUrl)) {
     res.status(403).json({ error: "Host not permitted." });
+    return;
+  }
+  if (!ffmpegSlotAvailable()) {
+    res.status(503).setHeader("Retry-After", "5").json({ error: "Server busy \u2014 too many active merges. Retry in a few seconds." });
     return;
   }
   const filename = rawTitle ? `${sanitizeFilename2(rawTitle)}.mp4` : "video.mp4";
@@ -69893,16 +69912,21 @@ router8.get("/merge", (req, res) => {
     "mp4",
     "pipe:1"
   );
+  ffmpegAcquire();
   const ffmpeg = spawn("ffmpeg", ffmpegArgs);
   ffmpeg.stdout.pipe(res);
   ffmpeg.stderr.on("data", () => {
   });
   ffmpeg.on("error", () => {
+    ffmpegRelease();
     if (!res.headersSent) res.status(500).end();
   });
   ffmpeg.on("close", () => {
+    ffmpegRelease();
   });
-  req.on("close", () => ffmpeg.kill("SIGKILL"));
+  req.on("close", () => {
+    ffmpeg.kill("SIGKILL");
+  });
 });
 var merge_default = router8;
 
@@ -69973,6 +69997,10 @@ router9.get("/dl/:token", (req, res) => {
     req.on("close", () => proxyReq.destroy());
     return;
   }
+  if (!ffmpegSlotAvailable()) {
+    res.status(503).setHeader("Retry-After", "5").json({ error: "Server busy \u2014 too many active merges. Retry in a few seconds." });
+    return;
+  }
   const { v: videoUrl, a: audioUrl, title, dur } = entry;
   const filename = title ? `${sanitizeFilename3(title)}.mp4` : "video.mp4";
   res.setHeader("Content-Type", "video/mp4");
@@ -70015,16 +70043,21 @@ router9.get("/dl/:token", (req, res) => {
     "mp4",
     "pipe:1"
   );
+  ffmpegAcquire();
   const ffmpeg = spawn2("ffmpeg", ffmpegArgs);
   ffmpeg.stdout.pipe(res);
   ffmpeg.stderr.on("data", () => {
   });
   ffmpeg.on("error", () => {
+    ffmpegRelease();
     if (!res.headersSent) res.status(500).end();
   });
   ffmpeg.on("close", () => {
+    ffmpegRelease();
   });
-  req.on("close", () => ffmpeg.kill("SIGKILL"));
+  req.on("close", () => {
+    ffmpeg.kill("SIGKILL");
+  });
 });
 var dl_default = router9;
 
