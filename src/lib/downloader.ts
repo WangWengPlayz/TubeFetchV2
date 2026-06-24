@@ -93,7 +93,48 @@ async function fetchFromPython(youtubeUrl: string): Promise<YtMetadata | null> {
   }
 }
 
-// ── ytdlp-nodejs fallback ─────────────────────────────────────────────────────
+// ── youtube-dl-exec with mweb/tv_embedded client (bot-detection bypass) ───────
+// Uses our existing yt-dlp binary via youtube-dl-exec's create() API.
+// player_client=mweb and tv_embedded bypass YouTube bot detection because:
+//   • Mobile/TV clients receive far less bot-detection scrutiny than desktop web
+//   • No PO token required — these clients don't trigger the token challenge
+//   • Streams returned are the same CDN URLs, just with a different auth path
+let _ytdlExec: ((url: string, opts: Record<string, unknown>) => Promise<unknown>) | null = null;
+
+function getYtdlExec() {
+  if (!_ytdlExec) {
+    const { create } = _require("youtube-dl-exec") as {
+      create: (bin: string) => (url: string, opts: Record<string, unknown>) => Promise<unknown>;
+    };
+    _ytdlExec = create(YTDLP_BIN);
+  }
+  return _ytdlExec;
+}
+
+async function fetchWithClient(youtubeUrl: string, playerClient: "android" | "tv_embedded"): Promise<YtMetadata | null> {
+  try {
+    const exec = getYtdlExec();
+    const data = (await exec(youtubeUrl, {
+      dumpSingleJson: true,
+      noPlaylist: true,
+      quiet: true,
+      noWarnings: true,
+      extractorArgs: `youtube:player_client=${playerClient}`,
+    })) as YtMetadata & { formats?: YtFormat[] };
+
+    if (!data?.formats?.length) return null;
+    return {
+      title: data.title,
+      thumbnail: data.thumbnail,
+      duration: data.duration,
+      formats: data.formats,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// ── ytdlp-nodejs last-resort fallback ─────────────────────────────────────────
 let _ytDlp: YtDlpInstance | null = null;
 function getYtDlp(): YtDlpInstance {
   if (!_ytDlp) {
@@ -144,22 +185,46 @@ export async function fetchDownloadLinks(
   baseUrl: string,
 ): Promise<DownloadLinks> {
   try {
-    // 1. Primary: Python sidecar (pytubefix + PO token bypass → yt-dlp fallback)
+    // 1. Primary: Python sidecar
+    //    Internal chain: pytubefix+PO → yt-dlp mweb → yt-dlp tv_embedded
+    //                  → pytubefix bare → yt-dlp web+PO → yt-dlp bare
     let metadata: YtMetadata | null = await withTimeout(
       fetchFromPython(youtubeUrl),
       55_000,
       "python-downloader",
     ).catch(() => null);
 
-    // 2. Fallback: ytdlp-nodejs (direct binary call, no PO token)
-    if (!metadata || !metadata.formats?.length) {
+    // 2. youtube-dl-exec + mweb client
+    //    Mobile web client bypasses bot detection without a PO token.
+    //    Uses our existing yt-dlp binary via the youtube-dl-exec create() API.
+    if (!metadata?.formats?.length) {
+      metadata = await withTimeout(
+        fetchWithClient(youtubeUrl, "mweb"),
+        30_000,
+        "ytdlp-mweb",
+      ).catch(() => null);
+    }
+
+    // 3. youtube-dl-exec + tv_embedded client (second clean bypass)
+    if (!metadata?.formats?.length) {
+      metadata = await withTimeout(
+        fetchWithClient(youtubeUrl, "tv_embedded"),
+        30_000,
+        "ytdlp-tv_embedded",
+      ).catch(() => null);
+    }
+
+    // 4. ytdlp-nodejs — plain binary call, absolute last resort
+    if (!metadata?.formats?.length) {
       const ytDlp = getYtDlp();
       metadata = await withTimeout(
         ytDlp.getInfoAsync(youtubeUrl),
         30_000,
         "ytdlp-getInfo",
-      );
+      ).catch(() => null);
     }
+
+    if (!metadata) throw new Error("All download engines failed");
 
     const title = metadata.title ?? null;
     const durationSeconds = metadata.duration ?? null;
