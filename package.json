@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "build": "node ./build.mjs",
-    "start": "PORT=5000 node --enable-source-maps ./dist/index.mjs",
-    "dev": "node ./build.mjs && PORT=5000 node --enable-source-maps ./dist/index.mjs"
+    "start": "bash start.sh",
+    "dev": "node ./build.mjs && bash start.sh"
   },
   "dependencies": {
     "compression": "^1.8.1",

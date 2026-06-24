@@ -59,11 +59,41 @@ export interface DownloadLinks {
   server: 1;
 }
 
-// Resolve binary path relative to the compiled output file so it works
-// regardless of which directory the process is started from.
+// ── Paths ──────────────────────────────────────────────────────────────────────
 const _distDir = dirname(fileURLToPath(import.meta.url));
 const YTDLP_BIN = resolve(_distDir, "..", "bin", "yt-dlp");
 
+// ── Python downloader sidecar ─────────────────────────────────────────────────
+const PY_PORT = process.env.PY_PORT ?? "8001";
+const PY_BASE = `http://127.0.0.1:${PY_PORT}`;
+
+async function fetchFromPython(youtubeUrl: string): Promise<YtMetadata | null> {
+  try {
+    const resp = await fetch(
+      `${PY_BASE}/api/py/info?url=${encodeURIComponent(youtubeUrl)}`,
+      { signal: AbortSignal.timeout(50_000) },
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      ok: boolean;
+      title?: string;
+      thumbnail?: string;
+      duration?: number;
+      formats?: YtFormat[];
+    };
+    if (!data.ok || !data.formats?.length) return null;
+    return {
+      title: data.title,
+      thumbnail: data.thumbnail,
+      duration: data.duration,
+      formats: data.formats,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// ── ytdlp-nodejs fallback ─────────────────────────────────────────────────────
 let _ytDlp: YtDlpInstance | null = null;
 function getYtDlp(): YtDlpInstance {
   if (!_ytDlp) {
@@ -73,6 +103,7 @@ function getYtDlp(): YtDlpInstance {
   return _ytDlp;
 }
 
+// ── Quality helpers ───────────────────────────────────────────────────────────
 const QUALITY_HEIGHTS: Record<QualityKey, number> = {
   "1080p": 1080,
   "720p": 720,
@@ -107,17 +138,28 @@ function mergeUrl(
   return `${baseUrl}/api/dl/${token}`;
 }
 
+// ── Main export ───────────────────────────────────────────────────────────────
 export async function fetchDownloadLinks(
   youtubeUrl: string,
   baseUrl: string,
 ): Promise<DownloadLinks> {
   try {
-    const ytDlp = getYtDlp();
-    const metadata = await withTimeout(
-      ytDlp.getInfoAsync(youtubeUrl),
-      30_000,
-      "ytdlp-getInfo",
-    );
+    // 1. Primary: Python sidecar (pytubefix + PO token bypass → yt-dlp fallback)
+    let metadata: YtMetadata | null = await withTimeout(
+      fetchFromPython(youtubeUrl),
+      55_000,
+      "python-downloader",
+    ).catch(() => null);
+
+    // 2. Fallback: ytdlp-nodejs (direct binary call, no PO token)
+    if (!metadata || !metadata.formats?.length) {
+      const ytDlp = getYtDlp();
+      metadata = await withTimeout(
+        ytDlp.getInfoAsync(youtubeUrl),
+        30_000,
+        "ytdlp-getInfo",
+      );
+    }
 
     const title = metadata.title ?? null;
     const durationSeconds = metadata.duration ?? null;
@@ -126,7 +168,7 @@ export async function fetchDownloadLinks(
       (f) => f.url && f.url.length > 0,
     );
 
-    // ── Best audio-only stream (m4a preferred, then highest-bitrate) ─────────
+    // ── Best audio-only stream ────────────────────────────────────────────────
     const audioOnly = formats.filter(
       (f) => f.acodec !== "none" && (f.vcodec === "none" || !f.vcodec),
     );
@@ -136,13 +178,12 @@ export async function fetchDownloadLinks(
       null;
 
     const qualities: QualityMap = {};
-    // Track which qualities are combined (proxy) vs merged (ffmpeg)
     const combinedFlags: Partial<Record<QualityKey | "mp3", boolean>> = {};
 
     for (const qualityLabel of QUALITIES) {
       const targetHeight = QUALITY_HEIGHTS[qualityLabel];
 
-      // 1. Combined stream (video + audio together)
+      // Combined stream (video + audio together)
       const combined =
         formats.find(
           (f) =>
@@ -159,17 +200,12 @@ export async function fetchDownloadLinks(
         );
 
       if (combined?.url) {
-        qualities[qualityLabel] = proxyUrl(
-          baseUrl,
-          combined.url,
-          combined.ext ?? "mp4",
-          title,
-        );
+        qualities[qualityLabel] = proxyUrl(baseUrl, combined.url, combined.ext ?? "mp4", title);
         combinedFlags[qualityLabel] = true;
         continue;
       }
 
-      // 2. Video-only + merge with best audio
+      // Video-only + merge with best audio
       const videoOnly =
         formats.find(
           (f) =>
@@ -197,23 +233,18 @@ export async function fetchDownloadLinks(
       }
     }
 
-    // ── MP3 — best audio only ────────────────────────────────────────────────
+    // ── MP3 ───────────────────────────────────────────────────────────────────
     if (bestAudio?.url) {
       qualities["mp3"] = proxyUrl(baseUrl, bestAudio.url, bestAudio.ext ?? "m4a", title);
       combinedFlags["mp3"] = true;
     }
 
-    // ── Best mp4: highest available quality ──────────────────────────────────
+    // ── Best mp4 / mp3 ────────────────────────────────────────────────────────
     const bestMp4 =
-      qualities["1080p"] ??
-      qualities["720p"] ??
-      qualities["480p"] ??
-      qualities["360p"] ??
-      null;
+      qualities["1080p"] ?? qualities["720p"] ?? qualities["480p"] ?? qualities["360p"] ?? null;
     const bestMp3 = qualities["mp3"] ?? null;
 
-    // ── Preview URL: best combined (proxy) stream for HTML5 <video> ──────────
-    // Prefer lower quality for faster preview loading
+    // ── Preview URL (combined stream, lowest quality for speed) ───────────────
     const previewUrl =
       (combinedFlags["360p"] ? qualities["360p"] : null) ??
       (combinedFlags["480p"] ? qualities["480p"] : null) ??
@@ -221,7 +252,7 @@ export async function fetchDownloadLinks(
       (combinedFlags["1080p"] ? qualities["1080p"] : null) ??
       null;
 
-    // ── Streams array (inspired by Global_TubeFetch_Server) ──────────────────
+    // ── Streams array ─────────────────────────────────────────────────────────
     const streams: StreamInfo[] = [];
     for (const q of QUALITIES) {
       if (qualities[q]) {

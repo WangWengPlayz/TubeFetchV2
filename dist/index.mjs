@@ -69002,6 +69002,27 @@ var _require = createRequire(import.meta.url);
 var QUALITIES = ["1080p", "720p", "480p", "360p"];
 var _distDir = dirname(fileURLToPath(import.meta.url));
 var YTDLP_BIN = resolve(_distDir, "..", "bin", "yt-dlp");
+var PY_PORT = process.env.PY_PORT ?? "8001";
+var PY_BASE = `http://127.0.0.1:${PY_PORT}`;
+async function fetchFromPython(youtubeUrl) {
+  try {
+    const resp = await fetch(
+      `${PY_BASE}/api/py/info?url=${encodeURIComponent(youtubeUrl)}`,
+      { signal: AbortSignal.timeout(5e4) }
+    );
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    if (!data.ok || !data.formats?.length) return null;
+    return {
+      title: data.title,
+      thumbnail: data.thumbnail,
+      duration: data.duration,
+      formats: data.formats
+    };
+  } catch {
+    return null;
+  }
+}
 var _ytDlp = null;
 function getYtDlp() {
   if (!_ytDlp) {
@@ -69032,12 +69053,19 @@ function mergeUrl(baseUrl, videoRaw, audioRaw, title, durationSeconds) {
 }
 async function fetchDownloadLinks(youtubeUrl, baseUrl) {
   try {
-    const ytDlp = getYtDlp();
-    const metadata = await withTimeout(
-      ytDlp.getInfoAsync(youtubeUrl),
-      3e4,
-      "ytdlp-getInfo"
-    );
+    let metadata = await withTimeout(
+      fetchFromPython(youtubeUrl),
+      55e3,
+      "python-downloader"
+    ).catch(() => null);
+    if (!metadata || !metadata.formats?.length) {
+      const ytDlp = getYtDlp();
+      metadata = await withTimeout(
+        ytDlp.getInfoAsync(youtubeUrl),
+        3e4,
+        "ytdlp-getInfo"
+      );
+    }
     const title = metadata.title ?? null;
     const durationSeconds = metadata.duration ?? null;
     const formats = (metadata.formats ?? []).filter(
@@ -69057,12 +69085,7 @@ async function fetchDownloadLinks(youtubeUrl, baseUrl) {
         (f) => f.vcodec !== "none" && f.acodec !== "none" && (f.format_note === qualityLabel || f.height === targetHeight)
       );
       if (combined?.url) {
-        qualities[qualityLabel] = proxyUrl(
-          baseUrl,
-          combined.url,
-          combined.ext ?? "mp4",
-          title
-        );
+        qualities[qualityLabel] = proxyUrl(baseUrl, combined.url, combined.ext ?? "mp4", title);
         combinedFlags[qualityLabel] = true;
         continue;
       }
