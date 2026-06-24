@@ -69178,15 +69178,6 @@ function resolveAuthor(author) {
   if (typeof author === "string") return { name: author, url: null };
   return { name: author.name ?? null, url: author.url ?? null };
 }
-function clean(obj) {
-  return Object.fromEntries(
-    Object.entries(obj).filter(([, v]) => {
-      if (v === null || v === void 0) return false;
-      if (Array.isArray(v) && v.length === 0) return false;
-      return true;
-    })
-  );
-}
 function resolveThumbnail(videoId, info, dlThumbnail) {
   const fromYts = info?.thumbnail || info?.image || null;
   if (fromYts) return fromYts;
@@ -69223,7 +69214,7 @@ async function fetchPayload(videoId, youtubeUrl, preInfo = null, baseUrl) {
   );
   const durationSeconds = links?.duration_seconds ?? info?.duration?.seconds ?? null;
   const durationTimestamp = info?.duration?.timestamp ?? null;
-  const rawInfo = {
+  const videoInfo = {
     title: links?.title ?? info?.title ?? null,
     author: authorName,
     channel_url: channelUrl,
@@ -69236,26 +69227,32 @@ async function fetchPayload(videoId, youtubeUrl, preInfo = null, baseUrl) {
     description: info?.description ?? null,
     keywords: info?.keywords ?? []
   };
+  const cleanInfo = Object.fromEntries(
+    Object.entries(videoInfo).filter(([, v]) => {
+      if (v === null || v === void 0) return false;
+      if (Array.isArray(v) && v.length === 0) return false;
+      return true;
+    })
+  );
   const mp4Url = links?.mp4 ?? null;
   const mp3Url = links?.mp3 ?? null;
   const qualities = links?.qualities ?? {};
   const quality = bestQualityLabel(qualities, mp4Url);
   return {
     version: VERSION,
-    success: true,
-    creditTo: "MJL",
+    status: "ok",
+    credit: "TubeFetch",
     video_id: videoId,
     url: youtubeUrl,
     short_url: `https://youtu.be/${videoId}`,
     category,
-    info: clean(rawInfo),
+    info: cleanInfo,
     media: {
       mp4: mp4Url ? { url: mp4Url, quality } : null,
       mp3: mp3Url ? { url: mp3Url } : null,
-      qualities,
       preview_url: links?.preview_url ?? null,
-      streams: links?.streams ?? [],
-      server: links?.server ?? null
+      qualities,
+      streams: links?.streams ?? []
     }
   };
 }
@@ -69265,9 +69262,9 @@ router3.get("/v1/q", downloadRateLimit, async (req, res) => {
     emitAdminLog("warn", "[v1] Request blocked \u2014 server in shutdown mode");
     res.status(503).json({
       version: VERSION,
-      creditTo: "MJL",
       status: "shutdown",
-      message: "Temporary Shutdown \u2014 Admins are currently fixing or improving things. We'll be back in a little while \u2014 please be patient."
+      credit: "TubeFetch",
+      message: "Temporary shutdown \u2014 admins are fixing or improving things. Please try again shortly."
     });
     return;
   }
@@ -69275,9 +69272,9 @@ router3.get("/v1/q", downloadRateLimit, async (req, res) => {
   if (!validation.ok) {
     res.status(400).json({
       version: VERSION,
-      success: false,
-      creditTo: "MJL",
-      ms: Date.now() - t0,
+      status: "error",
+      credit: "TubeFetch",
+      response_ms: Date.now() - t0,
       error: validation.reason,
       usage: "/api/v1/q?=(YouTube URL or song/video title)",
       examples: [
@@ -69292,9 +69289,9 @@ router3.get("/v1/q", downloadRateLimit, async (req, res) => {
   if (isUrl(input) && !extractVideoId(input)) {
     res.status(400).json({
       version: VERSION,
-      success: false,
-      creditTo: "MJL",
-      ms: Date.now() - t0,
+      status: "error",
+      credit: "TubeFetch",
+      response_ms: Date.now() - t0,
       error: "URL not supported. Only YouTube URLs are accepted.",
       supported: [
         "https://youtu.be/VIDEO_ID",
@@ -69305,7 +69302,7 @@ router3.get("/v1/q", downloadRateLimit, async (req, res) => {
     });
     return;
   }
-  const ApiCount = increment();
+  const api_count = increment();
   recordApiCall();
   emitAdminLog("info", `[v1] ${input.slice(0, 80)}`);
   res.on("finish", () => {
@@ -69334,10 +69331,10 @@ router3.get("/v1/q", downloadRateLimit, async (req, res) => {
         if (!first) {
           res.status(404).json({
             version: VERSION,
-            success: false,
-            creditTo: "MJL",
-            ApiCount,
-            ms: Date.now() - t0,
+            status: "error",
+            credit: "TubeFetch",
+            api_count,
+            response_ms: Date.now() - t0,
             error: "No YouTube results found for this query."
           });
           return;
@@ -69351,7 +69348,12 @@ router3.get("/v1/q", downloadRateLimit, async (req, res) => {
     const hit = cache.getWithMeta(videoId);
     if (hit) {
       res.setHeader("Cache-Control", "private, no-store");
-      res.json({ ...hit.value, ApiCount, cached: true, ms: Date.now() - t0 });
+      res.json({
+        ...hit.value,
+        api_count,
+        cached: true,
+        response_ms: Date.now() - t0
+      });
       if (hit.stale) {
         setImmediate(() => {
           dedup(`swr:${videoId}`, () => fetchPayload(videoId, youtubeUrl, null, baseUrl)).then((payload2) => cache.set(videoId, payload2)).catch(() => {
@@ -69360,22 +69362,30 @@ router3.get("/v1/q", downloadRateLimit, async (req, res) => {
       }
       return;
     }
-    const payload = await dedup(`fetch:${videoId}`, () => fetchPayload(videoId, youtubeUrl, preInfo, baseUrl));
+    const payload = await dedup(
+      `fetch:${videoId}`,
+      () => fetchPayload(videoId, youtubeUrl, preInfo, baseUrl)
+    );
     cache.set(videoId, payload);
     res.setHeader("Cache-Control", "private, no-store");
     const srv = payload.media.server;
     if (srv === 1) recordServerResult(srv, !!(payload.media.mp4 || payload.media.mp3));
-    emitAdminLog("success", `[v1] \u2713 ${videoId} server:${srv ?? "?"} ${Date.now() - t0}ms`);
-    res.json({ ...payload, ApiCount, cached: false, ms: Date.now() - t0 });
+    emitAdminLog("success", `[v1] \u2713 ${videoId} ${Date.now() - t0}ms`);
+    res.json({
+      ...payload,
+      api_count,
+      cached: false,
+      response_ms: Date.now() - t0
+    });
   } catch (err) {
-    req.log.error({ err, input }, "YouTube download error");
+    req.log.error({ err, input }, "v1 download error");
     emitAdminLog("error", `[v1] \u2717 ${sanitizeError(err)}`);
     res.status(500).json({
       version: VERSION,
-      success: false,
-      creditTo: "MJL",
-      ApiCount,
-      ms: Date.now() - t0,
+      status: "error",
+      credit: "TubeFetch",
+      api_count,
+      response_ms: Date.now() - t0,
       error: sanitizeError(err)
     });
   }
@@ -69401,16 +69411,16 @@ async function fetchPayload2(videoId, youtubeUrl, knownTitle, baseUrl) {
   const links = await dedup(`dl:${videoId}`, () => fetchDownloadLinks(youtubeUrl, baseUrl));
   const title = knownTitle ?? links?.title ?? null;
   return {
-    credit: "MJL",
     version: VERSION,
+    status: "ok",
+    credit: "TubeFetch",
     title,
     media: {
       mp4: links?.mp4 ?? null,
       mp3: links?.mp3 ?? null,
-      qualities: links?.qualities ?? {},
       preview_url: links?.preview_url ?? null,
-      streams: links?.streams ?? [],
-      server: links?.server ?? null
+      qualities: links?.qualities ?? {},
+      streams: links?.streams ?? []
     }
   };
 }
@@ -69419,19 +69429,20 @@ router4.get("/v2/q", downloadRateLimit, async (req, res) => {
   if (isShutdown()) {
     emitAdminLog("warn", "[v2] Request blocked \u2014 server in shutdown mode");
     res.status(503).json({
-      credit: "MJL",
       version: VERSION,
       status: "shutdown",
-      message: "Temporary Shutdown \u2014 Admins are currently fixing or improving things. We'll be back in a little while \u2014 please be patient."
+      credit: "TubeFetch",
+      message: "Temporary shutdown \u2014 admins are fixing or improving things. Please try again shortly."
     });
     return;
   }
   const validation = validateQuery(req.query[""]);
   if (!validation.ok) {
     res.status(400).json({
-      credit: "MJL",
       version: VERSION,
-      ms: Date.now() - t0,
+      status: "error",
+      credit: "TubeFetch",
+      response_ms: Date.now() - t0,
       error: validation.reason,
       usage: "/api/v2/q?=(YouTube URL or title)"
     });
@@ -69440,9 +69451,10 @@ router4.get("/v2/q", downloadRateLimit, async (req, res) => {
   const input = validation.value;
   if (isUrl2(input) && !extractVideoId2(input)) {
     res.status(400).json({
-      credit: "MJL",
       version: VERSION,
-      ms: Date.now() - t0,
+      status: "error",
+      credit: "TubeFetch",
+      response_ms: Date.now() - t0,
       error: "URL not supported. Only YouTube URLs are accepted.",
       supported: [
         "https://youtu.be/VIDEO_ID",
@@ -69453,7 +69465,7 @@ router4.get("/v2/q", downloadRateLimit, async (req, res) => {
     });
     return;
   }
-  const ApiCount = increment();
+  const api_count = increment();
   recordApiCall();
   emitAdminLog("info", `[v2] ${input.slice(0, 80)}`);
   res.on("finish", () => {
@@ -69483,10 +69495,11 @@ router4.get("/v2/q", downloadRateLimit, async (req, res) => {
         const first = searchResult.videos[0];
         if (!first) {
           res.status(404).json({
-            credit: "MJL",
             version: VERSION,
-            ApiCount,
-            ms: Date.now() - t0,
+            status: "error",
+            credit: "TubeFetch",
+            api_count,
+            response_ms: Date.now() - t0,
             error: "No YouTube results found for this query."
           });
           return;
@@ -69503,9 +69516,9 @@ router4.get("/v2/q", downloadRateLimit, async (req, res) => {
       res.setHeader("Cache-Control", "private, no-store");
       res.json({
         ...hit.value,
-        ApiCount,
+        api_count,
         cached: true,
-        ms: Date.now() - t0
+        response_ms: Date.now() - t0
       });
       if (hit.stale) {
         setImmediate(() => {
@@ -69523,21 +69536,22 @@ router4.get("/v2/q", downloadRateLimit, async (req, res) => {
     res.setHeader("Cache-Control", "private, no-store");
     const srv2 = payload.media.server;
     if (srv2 === 1) recordServerResult(srv2, !!(payload.media.mp4 || payload.media.mp3));
-    emitAdminLog("success", `[v2] \u2713 ${videoId} server:${srv2 ?? "?"} ${Date.now() - t0}ms`);
+    emitAdminLog("success", `[v2] \u2713 ${videoId} ${Date.now() - t0}ms`);
     res.json({
       ...payload,
-      ApiCount,
+      api_count,
       cached: false,
-      ms: Date.now() - t0
+      response_ms: Date.now() - t0
     });
   } catch (err) {
-    req.log.error({ err, input }, "v2 YouTube download error");
+    req.log.error({ err, input }, "v2 download error");
     emitAdminLog("error", `[v2] \u2717 ${sanitizeError(err)}`);
     res.status(500).json({
-      credit: "MJL",
       version: VERSION,
-      ApiCount,
-      ms: Date.now() - t0,
+      status: "error",
+      credit: "TubeFetch",
+      api_count,
+      response_ms: Date.now() - t0,
       error: sanitizeError(err)
     });
   }
@@ -69588,34 +69602,35 @@ async function fetchPayload3(input) {
       category
     };
   });
-  return { credit: "MJL", version: VERSION, results };
+  return { version: VERSION, status: "ok", credit: "TubeFetch", results };
 }
 router5.get("/v3/q", downloadRateLimit, async (req, res) => {
   const t0 = Date.now();
   if (isShutdown()) {
     emitAdminLog("warn", "[v3] Request blocked \u2014 server in shutdown mode");
     res.status(503).json({
-      credit: "MJL",
       version: VERSION,
       status: "shutdown",
-      message: "Temporary Shutdown \u2014 Admins are currently fixing or improving things. We'll be back in a little while \u2014 please be patient."
+      credit: "TubeFetch",
+      message: "Temporary shutdown \u2014 admins are fixing or improving things. Please try again shortly."
     });
     return;
   }
   const validation = validateQuery(req.query[""]);
   if (!validation.ok) {
-    const ApiCount2 = increment();
+    const api_count2 = increment();
     res.on("finish", () => {
       if (res.statusCode >= 200 && res.statusCode < 400) recordSuccess();
       else recordError();
     });
     res.status(400).json({
-      credit: "MJL",
       version: VERSION,
-      ApiCount: ApiCount2,
-      ms: Date.now() - t0,
+      status: "error",
+      credit: "TubeFetch",
+      api_count: api_count2,
+      response_ms: Date.now() - t0,
       error: validation.reason,
-      usage: "/api/v3/q?=QUERY or /api/v3/q?=QUERY&?=LIMIT",
+      usage: "/api/v3/q?=QUERY  or  /api/v3/q?=QUERY&?=LIMIT",
       examples: [
         "/api/v3/q?=top hits 2025",
         "/api/v3/q?=relaxing music&?=20",
@@ -69627,11 +69642,12 @@ router5.get("/v3/q", downloadRateLimit, async (req, res) => {
   const input = validation.value;
   if (/^https?:\/\//i.test(input)) {
     res.status(400).json({
-      credit: "MJL",
       version: VERSION,
-      ms: Date.now() - t0,
+      status: "error",
+      credit: "TubeFetch",
+      response_ms: Date.now() - t0,
       error: "v3 only accepts search titles or keywords, not URLs. Use /api/v1/q or /api/v2/q for URL-based lookups.",
-      usage: "/api/v3/q?=QUERY or /api/v3/q?=QUERY&?=LIMIT",
+      usage: "/api/v3/q?=QUERY  or  /api/v3/q?=QUERY&?=LIMIT",
       examples: ["/api/v3/q?=top hits 2025", "/api/v3/q?=relaxing music&?=20"]
     });
     return;
@@ -69642,31 +69658,30 @@ router5.get("/v3/q", downloadRateLimit, async (req, res) => {
     const parsed = parseInt(String(rawLimit), 10);
     if (!Number.isNaN(parsed) && parsed > LIMIT_MAX) {
       res.status(400).json({
-        credit: "MJL",
         version: VERSION,
-        ms: Date.now() - t0,
-        error: `Search limit exceeded \u2014 the maximum is ${LIMIT_MAX} results per request.`,
-        tip: `Set the limit to ${LIMIT_MAX} or lower, e.g. /api/v3/q?=QUERY&?=${LIMIT_MAX}`
+        status: "error",
+        credit: "TubeFetch",
+        response_ms: Date.now() - t0,
+        error: `Search limit exceeded \u2014 maximum is ${LIMIT_MAX} results per request.`,
+        tip: `Set limit to ${LIMIT_MAX} or lower, e.g. /api/v3/q?=QUERY&?=${LIMIT_MAX}`
       });
       return;
     }
     if (Number.isNaN(parsed) || parsed < LIMIT_MIN) {
       res.status(400).json({
-        credit: "MJL",
         version: VERSION,
-        ms: Date.now() - t0,
+        status: "error",
+        credit: "TubeFetch",
+        response_ms: Date.now() - t0,
         error: `Limit must be a whole number between ${LIMIT_MIN} and ${LIMIT_MAX}.`,
         usage: "/api/v3/q?=QUERY&?=LIMIT",
-        examples: [
-          "/api/v3/q?=lofi hip hop&?=5",
-          "/api/v3/q?=lofi hip hop&?=20"
-        ]
+        examples: ["/api/v3/q?=lofi hip hop&?=5", "/api/v3/q?=lofi hip hop&?=20"]
       });
       return;
     }
     limit = parsed;
   }
-  const ApiCount = increment();
+  const api_count = increment();
   recordApiCall();
   emitAdminLog("info", `[v3] search: ${input.slice(0, 60)} limit:${limit}`);
   res.on("finish", () => {
@@ -69683,9 +69698,9 @@ router5.get("/v3/q", downloadRateLimit, async (req, res) => {
       limit,
       total_results: sliced.length,
       results: sliced,
+      api_count,
       cached: true,
-      ApiCount,
-      ms: Date.now() - t0
+      response_ms: Date.now() - t0
     });
     if (hit.stale) {
       setImmediate(() => {
@@ -69700,25 +69715,26 @@ router5.get("/v3/q", downloadRateLimit, async (req, res) => {
     cache3.set(input, payload);
     const sliced = payload.results.slice(0, limit);
     res.setHeader("Cache-Control", "private, no-store");
-    emitAdminLog("success", `[v3] \u2713 ${sliced.length} results for "${input.slice(0, 40)}" ${Date.now() - t0}ms`);
+    emitAdminLog("success", `[v3] \u2713 ${sliced.length} results "${input.slice(0, 40)}" ${Date.now() - t0}ms`);
     res.json({
       ...payload,
       query: input,
       limit,
       total_results: sliced.length,
       results: sliced,
+      api_count,
       cached: false,
-      ApiCount,
-      ms: Date.now() - t0
+      response_ms: Date.now() - t0
     });
   } catch (err) {
     req.log.error({ err, input }, "v3 search error");
     emitAdminLog("error", `[v3] \u2717 ${sanitizeError(err)}`);
     res.status(500).json({
-      credit: "MJL",
       version: VERSION,
-      ApiCount,
-      ms: Date.now() - t0,
+      status: "error",
+      credit: "TubeFetch",
+      api_count,
+      response_ms: Date.now() - t0,
       error: sanitizeError(err)
     });
   }
@@ -70022,8 +70038,10 @@ var CHANGELOG = [
     tag: "current",
     notes: [
       "Merge: <strong>youtube_Po_Token_download_ffmpeg_merge_AV</strong> combined \u2014 TubeFetch now serves as the main downloader and web interface for the PO token YouTube downloader project",
-      "Engine: <strong>yt-dlp</strong> remains the primary download engine; pytubefix PO token support available as supplementary backend for bot-detection bypass",
-      "New: Replit-native deployment \u2014 app runs directly on port 5000, no separate build pipeline required for development",
+      "Engine: Python sidecar service (port 8001, internal) now drives all downloads \u2014 <strong>pytubefix + PO token</strong> as primary engine, <strong>yt-dlp</strong> as automatic fallback; significantly improves bot-detection bypass",
+      "Response cleanup v1/v2/v3: fields renamed for consistency \u2014 <code>creditTo</code> \u2192 <code>credit</code>, <code>ApiCount</code> \u2192 <code>api_count</code>, <code>ms</code> \u2192 <code>response_ms</code>; internal <code>server</code> field removed from all public responses",
+      'Response cleanup v1/v2/v3: <code>status</code> field added to every response \u2014 <code>"ok"</code> on success, <code>"error"</code> on failure, <code>"shutdown"</code> during maintenance; credit value unified to <code>"TubeFetch"</code> across all versions',
+      "New: Render.com deployment \u2014 single <code>bash start.sh</code> command launches both the Python downloader sidecar and the Node.js server in the correct order with a health-check gate",
       "Fix: removed deprecated <code>use_po_token=True</code> pytubefix call that caused server hangs by blocking on interactive stdin input",
       "Fix: <code>po_token_verifier</code> now uses a non-blocking subprocess callback \u2014 PO token generation runs in the background without stalling the request handler",
       "Fix: favicon 404 resolved \u2014 SVG favicon served directly from Express route",
@@ -70371,16 +70389,16 @@ var FAQS = [
     a: "The MP4 and MP3 URLs returned by TubeFetch are direct CDN links generated by YouTube's own servers. These links are <strong>time-limited</strong> (typically expiring within a few hours to a day). TubeFetch does not control link expiry \u2014 it fetches the link fresh when you make a request. To avoid stale links, consume the URL promptly after receiving it and avoid caching it on your end for more than an hour."
   },
   {
-    q: "What happens if both download sources fail?",
-    a: 'TubeFetch uses a two-source fallback chain. <strong>Source 1</strong> is <code>@distube/ytdl-core</code> (direct YouTube CDN, no third-party relay). <strong>Source 2</strong> is <code>nayan-media-downloaders</code> (routes through ymcdn.org). If Source 1 fails (e.g. YouTube bot detection on server IPs), Source 2 is tried automatically. If both fail, the API returns <code>"mp4": null, "mp3": null</code> rather than a 500 error \u2014 so your app never crashes, it simply handles null links.'
+    q: "What happens if the download engine fails?",
+    a: 'TubeFetch uses a four-step fallback chain inside its Python downloader sidecar. <strong>Step 1</strong>: <code>pytubefix</code> with a cached PO token (best bot-detection bypass). <strong>Step 2</strong>: <code>pytubefix</code> without a PO token (faster, covers most public videos). <strong>Step 3</strong>: <code>yt-dlp</code> binary with a PO token passed via <code>--extractor-args</code>. <strong>Step 4</strong>: <code>yt-dlp</code> bare (no token, last resort). If all four steps fail, the Node.js layer tries <code>ytdlp-nodejs</code> as a final fallback, then returns <code>"mp4": null, "mp3": null</code> instead of a 500 error \u2014 your app never crashes, it simply handles null links.'
   },
   {
     q: "Can I download age-restricted or private videos?",
     a: "No. TubeFetch cannot access <strong>age-restricted</strong>, <strong>private</strong>, or <strong>members-only</strong> videos. These require authenticated sessions that TubeFetch does not support. Attempting to fetch such videos will result in an error or null media links."
   },
   {
-    q: "What is the `ms` field in the response?",
-    a: "The <code>ms</code> field is the <strong>server-side response time in milliseconds</strong> \u2014 measured from when TubeFetch received your request to when the response was sent. It reflects actual processing time including any upstream fetches. Cached responses show a very low <code>ms</code> value (typically under 5 ms). Use it to benchmark latency."
+    q: "What is the <code>response_ms</code> field?",
+    a: "The <code>response_ms</code> field is the <strong>server-side response time in milliseconds</strong> \u2014 measured from when TubeFetch received your request to when the response was sent. It reflects actual processing time including any upstream fetches. Cached responses show a very low <code>response_ms</code> value (typically under 5 ms). Use it to benchmark latency."
   },
   {
     q: "What is `short_url` in the response?",
