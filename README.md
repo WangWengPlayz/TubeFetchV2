@@ -1,23 +1,24 @@
 # TubeFetch
 
-A self-hosted YouTube downloader API that returns direct MP4/MP3 download links — no API key required.
+A self-hosted YouTube Downloader REST API. Pass any YouTube URL or plain search title and get direct MP4 / MP3 download links, full video metadata, and search results — no API key required.
 
-Built on Node.js + Express with a Python sidecar (pytubefix + yt-dlp) for bot-detection bypass via PO tokens. Supports up to 1080p with automatic audio merge via FFmpeg.
+Built by combining:
+- **[WangWengPlayz/TubeFetch_beta](https://github.com/WangWengPlayz/TubeFetch_beta)** — Node.js/Express REST API shell
+- **[Ali-Kazzazi/youtube_Po_Token_download_ffmpeg_merge_AV](https://github.com/Ali-Kazzazi/youtube_Po_Token_download_ffmpeg_merge_AV)** — PO token + pytubefix + FFmpeg merge technique
 
 ---
 
 ## Features
 
-- **No API key** — fully open, zero auth by default
-- **Up to 1080p** — video-only streams are merged with audio via FFmpeg on the fly
-- **PO token bypass** — Python sidecar uses `pytubefix` with YouTube PO tokens to avoid bot detection
-- **Fallback chain** — pytubefix (PO) → pytubefix (no PO) → yt-dlp; never a blank result if the video is accessible
+- **No API key** — fully open, zero auth by default (optional `API_TOKEN` to lock it down)
+- **Up to 1080p** — video-only + audio-only streams merged in real time via FFmpeg
+- **Bot-detection bypass** — Python sidecar uses `yt-dlp tv_embedded` / `android` clients + PO token as deep fallback
+- **6-step fallback chain** — never returns blank if the video is publicly accessible
 - **SWR cache** — 5 min fresh, 20 min stale-while-revalidate; cache hits respond in < 5 ms
-- **In-flight deduplication** — 100 concurrent requests for the same video = 1 upstream call
-- **Rate limiting** — 300 req / 15 min global, 60 req / min per download endpoint
-- **Concurrent-safe FFmpeg** — hard cap of 6 simultaneous merge processes (configurable via `MAX_FFMPEG_CONCURRENT`)
+- **In-flight deduplication** — 100 simultaneous requests for the same video = 1 upstream call
+- **Rate limiting** — 300 req / 15 min global; 60 req / min per download endpoint
+- **Concurrent-safe FFmpeg** — hard cap of 6 simultaneous merge processes (configurable)
 - **Admin panel** — live stats, SSE log stream, temporary shutdown toggle at `/admin`
-- **Optional auth** — set `API_TOKEN` env var to require a bearer token on all API routes
 
 ---
 
@@ -25,18 +26,21 @@ Built on Node.js + Express with a Python sidecar (pytubefix + yt-dlp) for bot-de
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/v1/q?=<query>` | Full metadata + all quality download links |
+| `GET` | `/api/v1/q?=<query>` | Full metadata + all quality download links (1080p → 360p + MP3) |
 | `GET` | `/api/v2/q?=<query>` | Lightweight — title + MP4/MP3 links only |
-| `GET` | `/api/v3/q?=<query>&?=<limit>` | Search only — returns up to 20 results, no download links |
-| `GET` | `/api/healthz` | Health check |
-| `GET` | `/api/stats` | Live API call counter |
-| `GET` | `/admin` | Admin panel (password protected) |
+| `GET` | `/api/v3/q?=<search>&?=<limit>` | Search only — ranked results, no download links |
+| `GET` | `/api/dl/:token` | Resolves token → proxy stream or FFmpeg-merged MP4 |
+| `GET` | `/api/healthz` | Liveness probe |
+| `GET` | `/api/uptime` | Server uptime + version |
+| `GET` | `/api/stats` | Live API call counter (SSE) |
+| `GET` | `/admin` | Admin dashboard (password protected) |
 
-**Query format:** Pass a YouTube URL or plain search title as the `?=` value.
+> **Important:** The query parameter uses an empty key — `?=VALUE`, not `?url=` or `?q=`.
 
 ```
 /api/v1/q?=never gonna give you up
 /api/v1/q?=https://youtu.be/dQw4w9WgXcQ
+/api/v3/q?=lofi hip hop&?=5
 ```
 
 ---
@@ -47,99 +51,127 @@ Built on Node.js + Express with a Python sidecar (pytubefix + yt-dlp) for bot-de
 
 - Node.js 20+
 - Python 3.11+
-- FFmpeg
+- FFmpeg installed and on `PATH`
 
-### Install
+### Install & Run
 
 ```bash
-# 1. Clone the repo
+# 1. Clone
 git clone https://github.com/your-username/tubefetch.git
 cd tubefetch
 
-# 2. Install Node.js dependencies
+# 2. Node dependencies  (--legacy-peer-deps required — esbuild-plugin-pino peer conflict)
 npm install --legacy-peer-deps
 
-# 3. Install Python dependencies
+# 3. Python dependencies
 pip install -r requirements.txt
 
-# 4. (Optional) Install the PO token generator for best bot bypass
+# 4. (Recommended) PO token generator — improves bot-bypass success rate
 npm install -g youtube-po-token-generator
-```
 
-### Build
-
-```bash
+# 5. Build TypeScript → dist/
 npm run build
-```
 
-This compiles the TypeScript source (`src/`) into `dist/`.
-
-### Run
-
-```bash
+# 6. Start both services
 bash start.sh
 ```
 
-The script:
-1. Starts the Python downloader sidecar on port `8001` (via gunicorn, 4 workers)
-2. Waits up to 20 s for the sidecar health check to pass
-3. Starts the Node.js server on port `5000`
-
 Open `http://localhost:5000` in your browser.
+
+`start.sh` handles everything:
+1. Starts the Python sidecar (Gunicorn, 4 workers) on port 8001
+2. Waits up to 20 s for its `/api/py/healthz` to pass
+3. Starts the Node.js server on port 5000
 
 ### Environment Variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `PORT` | `5000` | Port the Node.js server listens on |
-| `PY_PORT` | `8001` | Port the Python sidecar listens on (internal) |
-| `MONGODB_URI` | *(unset)* | MongoDB connection string — if unset, API count is in-memory only |
-| `API_TOKEN` | *(unset)* | When set, all `/api/*` routes require `?token=` or `Authorization: Bearer` |
+| `PORT` | `5000` | Node.js server port |
+| `PY_PORT` | `8001` | Python sidecar port (internal, never exposed) |
+| `MONGODB_URI` | *(unset)* | MongoDB connection string — API counter is in-memory if unset |
+| `API_TOKEN` | *(unset)* | When set, all `/api/*` routes require `Authorization: Bearer <token>` |
 | `MAX_FFMPEG_CONCURRENT` | `6` | Max simultaneous FFmpeg merge processes |
+| `SESSION_SECRET` | *(unset)* | Express session secret |
+| `ADMIN_PASSWORD` | *(unset)* | Admin dashboard password |
 
 ---
 
 ## Deploy to Render.com
 
-### Step 1 — Create a new Web Service
+### Step 1 — Create a Web Service
 
 1. Go to [render.com](https://render.com) → **New → Web Service**
-2. Connect your GitHub/GitLab repo
+2. Connect your GitHub repo (fork or push this repo to your account first)
+3. Select the repo
 
-### Step 2 — Configure the service
+### Step 2 — Service Settings
 
 | Setting | Value |
 |---------|-------|
-| **Runtime** | `Node` |
+| **Language / Runtime** | `Node` |
 | **Build Command** | `npm install --legacy-peer-deps && pip install -r requirements.txt && npm run build` |
 | **Start Command** | `bash start.sh` |
-| **Instance Type** | Starter or higher (512 MB RAM minimum; Standard recommended for FFmpeg merges) |
+| **Instance Type** | **Starter** ($7/mo) minimum — FFmpeg merges need ≥ 512 MB RAM |
+| **Health Check Path** | `/api/healthz` |
 
-### Step 3 — Set environment variables
+> **Free tier warning:** Render free instances spin down after 15 min of inactivity. Use Starter or higher for a responsive always-on API.
 
-In the Render dashboard → **Environment** tab, add:
+### Step 3 — Environment Variables
+
+In the Render dashboard → your service → **Environment** tab:
 
 | Key | Value | Notes |
 |-----|-------|-------|
-| `NODE_ENV` | `production` | Enables 24h auto-restart |
-| `PORT` | `5000` | Must match Render's exposed port |
-| `MONGODB_URI` | `mongodb+srv://...` | Optional — from MongoDB Atlas free tier |
+| `NODE_ENV` | `production` | Enables 24 h auto-restart memory hygiene |
+| `PORT` | `5000` | Must match what Render exposes |
+| `MONGODB_URI` | `mongodb+srv://...` | Optional — MongoDB Atlas free tier works |
 | `API_TOKEN` | *(your secret)* | Optional — leave blank for a public API |
-| `MAX_FFMPEG_CONCURRENT` | `4` | Lower on Starter instances to avoid OOM |
+| `MAX_FFMPEG_CONCURRENT` | `4` | Reduce to 4 on Starter to avoid OOM during heavy merge load |
 
 ### Step 4 — Deploy
 
-Click **Deploy**. Render will run the build command, then start `bash start.sh`.
+Click **Manual Deploy → Deploy latest commit**. Render runs the build command then launches `bash start.sh`.
 
-**Health check:** Render can ping `/api/healthz` — set it in the service settings under **Health Check Path**.
+First deploy takes ~3 min (pip + npm install). Subsequent deploys are faster.
+
+### Step 5 — Verify
+
+Once deployed, hit your Render URL:
+
+```
+https://your-app.onrender.com/api/healthz
+https://your-app.onrender.com/api/v1/q?=https://youtu.be/dQw4w9WgXcQ
+```
 
 ### Render.com Tips
 
-- **Free tier** spins down after inactivity. Use Starter ($7/mo) for always-on service.
-- **FFmpeg** is pre-installed on all Render instances — no extra setup needed.
-- **Python** is available on Node runtimes via the system Python. If `pip` is not found, add `pip install -r requirements.txt` explicitly to the build command.
-- **MongoDB Atlas** free tier (512 MB) is sufficient for the API counter. Create a cluster at [mongodb.com/atlas](https://www.mongodb.com/atlas), get the connection string, and paste it as `MONGODB_URI`.
-- For **custom domains**, go to Settings → Custom Domains in your Render service.
+| Tip | Detail |
+|-----|--------|
+| **FFmpeg** | Pre-installed on all Render Node instances — no extra setup |
+| **Python** | Available on Node runtimes via system Python 3 |
+| **yt-dlp binary** | Bundled at `bin/yt-dlp` — no download needed on deploy |
+| **PO token generator** | Install globally with `npm install -g youtube-po-token-generator` in the build command if you want the PO token fallback |
+| **MongoDB Atlas** | Free M0 cluster (512 MB) is enough for the API counter. Get the connection string from Atlas → connect → drivers |
+| **Custom domain** | Render dashboard → Settings → Custom Domains |
+| **Logs** | Render dashboard → Logs tab streams stdout/stderr in real time |
+
+---
+
+## Download Fallback Chain
+
+The Python sidecar tries these in order until one succeeds:
+
+```
+1. yt-dlp  player_client=tv_embedded   → 31 formats, no PO token needed  (fastest bypass)
+2. yt-dlp  player_client=android       → 5 formats,  no PO token needed  (reliable bypass)
+3. pytubefix + PO token                → Ali-Kazzazi technique
+4. pytubefix (no PO token)             → works for most public videos
+5. yt-dlp  web client + PO token       → explicit token injection
+6. yt-dlp  bare                        → absolute last resort
+```
+
+If the Python sidecar is unavailable, Node.js falls back to `ytdlp-nodejs` directly.
 
 ---
 
@@ -148,63 +180,39 @@ Click **Deploy**. Render will run the build command, then start `bash start.sh`.
 ```
 tubefetch/
 ├── src/
-│   ├── app.ts              # Express app setup (CORS, Helmet, middleware)
-│   ├── index.ts            # Server entry point
+│   ├── app.ts                    # Express setup (CORS, Helmet, middleware)
+│   ├── index.ts                  # Server entry + 24h auto-restart
 │   ├── routes/
-│   │   ├── download.ts     # /api/v1/q
-│   │   ├── download-v2.ts  # /api/v2/q
-│   │   ├── download-v3.ts  # /api/v3/q
-│   │   ├── dl.ts           # /api/dl/:token (proxy + merge handler)
-│   │   ├── proxy.ts        # /api/proxy (direct YouTube CDN proxy)
-│   │   ├── merge.ts        # /api/merge (raw FFmpeg merge endpoint)
-│   │   ├── home.ts         # Landing page HTML
-│   │   ├── admin.ts        # Admin panel UI
-│   │   └── admin-api.ts    # Admin panel API (SSE, controls)
+│   │   ├── download.ts           # /api/v1/q  — full metadata + links
+│   │   ├── download-v2.ts        # /api/v2/q  — fast, links only
+│   │   ├── download-v3.ts        # /api/v3/q  — search results
+│   │   ├── dl.ts                 # /api/dl/:token  — proxy or merge
+│   │   ├── proxy.ts              # /api/proxy  — YouTube CDN proxy
+│   │   ├── merge.ts              # /api/merge  — raw FFmpeg endpoint
+│   │   ├── home.ts               # Landing page (server-rendered HTML)
+│   │   ├── admin.ts              # Admin panel UI
+│   │   └── admin-api.ts          # Admin SSE + controls
 │   ├── lib/
-│   │   ├── downloader.ts   # Core downloader — Python sidecar + yt-dlp fallback
-│   │   ├── cache.ts        # SWR TtlCache
-│   │   ├── dedup.ts        # In-flight request deduplication
-│   │   ├── counter.ts      # MongoDB-backed API counter
-│   │   ├── url-store.ts    # Signed short-lived download tokens
-│   │   ├── ffmpeg-semaphore.ts  # Global FFmpeg concurrency limiter
-│   │   └── admin-state.ts  # Admin log ring buffer + shutdown flag
+│   │   ├── downloader.ts         # Download orchestrator (Python sidecar → ytdlp-nodejs)
+│   │   ├── ffmpeg-semaphore.ts   # Global FFmpeg concurrency limiter
+│   │   ├── cache.ts              # SWR TtlCache
+│   │   ├── dedup.ts              # In-flight deduplication
+│   │   ├── counter.ts            # MongoDB-backed API counter
+│   │   ├── url-store.ts          # Short-lived signed download tokens
+│   │   └── admin-state.ts        # Admin ring buffer + shutdown flag
 │   └── middleware/
-│       ├── rate-limit.ts   # express-rate-limit config
-│       └── token-auth.ts   # Optional API_TOKEN auth
-├── downloader_service.py   # Python sidecar (Flask + pytubefix + yt-dlp)
-├── start.sh                # Orchestration script (Python sidecar → Node server)
-├── build.mjs               # esbuild bundler config
-├── bin/yt-dlp              # yt-dlp binary (bundled)
-└── dist/                   # Compiled output (generated by npm run build)
+│       ├── rate-limit.ts         # express-rate-limit config
+│       └── token-auth.ts         # Optional API_TOKEN bearer auth
+├── downloader_service.py         # Python sidecar (Flask + Gunicorn)
+├── start.sh                      # Orchestration: sidecar → Node
+├── build.mjs                     # esbuild config
+├── bin/yt-dlp                    # yt-dlp binary v2026.06.09 (bundled)
+├── requirements.txt              # Python dependencies
+└── dist/                         # Compiled output (git-ignored)
 ```
 
 ---
 
-## Concurrency Model
+## Legal
 
-```
-Incoming request
-      │
-      ▼
-  Node.js Express (async, non-blocking)
-      │
-      ├── Cache hit? ──→ Return instantly (< 5 ms)
-      │
-      ├── In-flight dedup ──→ Attach to existing Promise
-      │
-      └── New request ──→ Python sidecar (gunicorn, 4 workers)
-                               │
-                               ├── pytubefix + PO token   (primary)
-                               ├── pytubefix (no PO)      (fallback 1)
-                               ├── yt-dlp + PO token      (fallback 2)
-                               └── yt-dlp (bare)          (fallback 3)
-
-FFmpeg merge requests: max 6 concurrent processes
-                       → 503 with Retry-After: 5 when at capacity
-```
-
----
-
-## Legal Disclaimer
-
-This tool is for personal and educational use only. Respect YouTube's Terms of Service and applicable copyright laws. The authors are not responsible for any misuse.
+For personal and educational use only. Respect YouTube's Terms of Service and applicable copyright laws. The authors are not responsible for any misuse.

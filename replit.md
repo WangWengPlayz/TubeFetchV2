@@ -1,145 +1,248 @@
-# TubeFetch — Project Overview
+# TubeFetch — Replit Agent Living Document
 
-## What this project is
+<!--
+╔══════════════════════════════════════════════════════════════════════════════╗
+║  AGENT INSTRUCTION — READ THIS BEFORE DOING ANY WORK                        ║
+║                                                                              ║
+║  This file is the single source of truth for every Replit agent working     ║
+║  on TubeFetch. You MUST:                                                     ║
+║                                                                              ║
+║  1. READ this entire file before starting any task.                          ║
+║  2. UPDATE the relevant sections below whenever you:                         ║
+║       • Add, change, or remove a feature                                     ║
+║       • Change a dependency or binary                                        ║
+║       • Fix a bug or change behaviour                                        ║
+║       • Bump the version                                                     ║
+║       • Discover a new gotcha or constraint                                  ║
+║  3. INCLUDE [replit.md updated] in your reply so the user knows you kept     ║
+║     this file current.                                                       ║
+║  4. NEVER leave this file stale. If something you changed is not reflected   ║
+║     here, go back and update it before finishing.                            ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+-->
 
-**TubeFetch** is a self-hosted YouTube Downloader REST API. Pass any YouTube URL or search title and get direct MP4/MP3 download links, full video metadata, and search results — no YouTube API key required.
+---
 
-This project is a **combination of two open-source projects**:
+## Project Identity
 
-### 1. [Ali-Kazzazi/youtube_Po_Token_download_ffmpeg_merge_AV](https://github.com/Ali-Kazzazi/youtube_Po_Token_download_ffmpeg_merge_AV)
-Provides the **core download technique**:
-- Use `youtube-po-token-generator` (npm) to generate YouTube PO tokens that bypass bot detection
-- Use `pytubefix` (Python) with `use_po_token=True` to authenticate and extract stream URLs
-- Use `ffmpeg` to merge separate video-only and audio-only streams into a single MP4
+| | |
+|---|---|
+| **Name** | TubeFetch |
+| **Version** | 1.4.0 |
+| **Author** | MJL |
+| **Purpose** | Self-hosted YouTube Downloader REST API — URL or title in, MP4/MP3 links out |
 
-This is implemented as `downloader_service.py` — a Python Flask microservice (port 8001, internal only) with a full fallback chain:
-1. `yt-dlp` with `player_client=tv_embedded` — 31 formats, strong bypass, no PO token needed
-2. `yt-dlp` with `player_client=android` — reliable bypass, no PO token needed
-3. `pytubefix` + PO token (Ali-Kazzazi technique)
-4. `pytubefix` without PO token
-5. `yt-dlp` web client + PO token
-6. `yt-dlp` bare (last resort)
+---
 
-### 2. [WangWengPlayz/TubeFetch_beta](https://github.com/WangWengPlayz/TubeFetch_beta)
-Provides the **REST API shell**:
-- Node.js 20 + TypeScript + Express server (port 5000, public-facing)
-- Three versioned endpoints: v1 (full metadata), v2 (fast/minimal), v3 (search)
-- Proxy and real-time ffmpeg merge routes (`/api/dl/:token`)
-- Admin dashboard, rate limiting, SWR cache, MongoDB counter
-- Beautiful server-rendered home page UI
+## Source Repositories (this project combines both)
+
+| Repo | Contribution |
+|------|-------------|
+| [WangWengPlayz/TubeFetch_beta](https://github.com/WangWengPlayz/TubeFetch_beta) | The Node.js/Express REST API shell — routes, UI, admin, caching, rate limiting |
+| [Ali-Kazzazi/youtube_Po_Token_download_ffmpeg_merge_AV](https://github.com/Ali-Kazzazi/youtube_Po_Token_download_ffmpeg_merge_AV) | The download technique — `youtube-po-token-generator` + `pytubefix` PO token bypass + `ffmpeg` A/V merge |
+
+**Do NOT use [Dr-Drake/yt-download](https://github.com/Dr-Drake/yt-download).** That repo was referenced by mistake. The `youtube-dl-exec` npm package from that repo was added and then removed. It must not be re-introduced.
 
 ---
 
 ## Architecture
 
 ```
-User/Client
-    │
-    ▼
-Node.js Express (port 5000)   ← src/index.ts, src/app.ts
-    │  src/lib/downloader.ts calls Python sidecar
-    ▼
-Python Flask sidecar (port 8001, internal)   ← downloader_service.py
-    │  Ali-Kazzazi technique: PO token + pytubefix + yt-dlp fallbacks
-    ▼
-YouTube CDN (stream URLs)
-    │
-    ▼
-/api/dl/:token  →  proxy stream  OR  ffmpeg merge (video + audio → MP4)
+User / External Client
+        │
+        ▼  HTTP (port 5000)
+┌─────────────────────────────────────────┐
+│  Node.js 20 + Express  (src/index.ts)   │
+│                                         │
+│  Routes:                                │
+│    /api/v1/q   → download.ts            │
+│    /api/v2/q   → download-v2.ts         │
+│    /api/v3/q   → download-v3.ts         │
+│    /api/dl/:token → dl.ts               │
+│    /admin      → admin.ts               │
+│                                         │
+│  src/lib/downloader.ts                  │
+│    1. calls Python sidecar (primary)    │
+│    2. ytdlp-nodejs (last resort)        │
+└──────────────┬──────────────────────────┘
+               │  HTTP (port 8001, internal only)
+               ▼
+┌─────────────────────────────────────────┐
+│  Python Flask sidecar                   │
+│  downloader_service.py (Gunicorn x4)    │
+│                                         │
+│  Fallback chain:                        │
+│    1. yt-dlp  tv_embedded  (31 fmts)    │
+│    2. yt-dlp  android      (5 fmts)     │
+│    3. pytubefix + PO token              │
+│    4. pytubefix (bare)                  │
+│    5. yt-dlp  web + PO token            │
+│    6. yt-dlp  bare                      │
+└──────────────┬──────────────────────────┘
+               │
+               ▼
+       YouTube CDN (stream URLs)
+               │
+               ▼  /api/dl/:token
+       Proxy stream  OR  FFmpeg merge → MP4
 ```
 
 ---
 
 ## Stack
 
-| Layer | Tech |
-|---|---|
-| API server | Node.js 20, TypeScript, Express |
-| Build | esbuild (`build.mjs`) → `dist/index.mjs` |
-| Python sidecar | Python 3.11, Flask, Gunicorn (4 workers) |
-| Download engine | `pytubefix` + `yt-dlp` binary (`bin/yt-dlp`) |
-| PO token | `youtube-po-token-generator` (npm) |
-| Audio/video merge | `ffmpeg` |
-| Search | `yt-search` npm package |
-| Node.js fallback | `ytdlp-nodejs` |
-| Cache | In-memory SWR (`TtlCache`) |
-| Counter storage | MongoDB (optional; in-memory fallback) |
-| Startup | `bash start.sh` (starts gunicorn sidecar, waits for healthz, starts Node) |
+| Layer | Tech | Notes |
+|-------|------|-------|
+| API server | Node.js 20, TypeScript 5, Express | Compiled by esbuild → `dist/index.mjs` |
+| Python sidecar | Python 3.11, Flask, Gunicorn | 4 workers, 90 s timeout, port 8001 |
+| Download engine | `pytubefix` + `yt-dlp` binary | Binary at `bin/yt-dlp` v2026.06.09 |
+| PO token | `youtube-po-token-generator` (npm, global) | Installed globally; sidecar spawns it |
+| A/V merge | `ffmpeg` | System ffmpeg; semaphore caps at 6 concurrent |
+| Search | `yt-search` npm | Resolves titles to video IDs |
+| Node.js fallback | `ytdlp-nodejs` | Only used if Python sidecar is down |
+| Cache | `TtlCache` (in-memory SWR) | 5 min fresh, 20 min stale-while-revalidate |
+| Counter | MongoDB optional | Falls back to in-memory if `MONGODB_URI` unset |
+| Startup | `bash start.sh` | Launches sidecar, health-gates, starts Node |
 
 ---
 
 ## Key Files
 
-| File | Purpose |
-|---|---|
-| `start.sh` | Startup script — launches Python sidecar then Node server |
-| `downloader_service.py` | Python microservice — Ali-Kazzazi download technique |
-| `src/lib/downloader.ts` | Node.js download orchestrator — calls Python sidecar, falls back to ytdlp-nodejs |
+| File | What it does — update this row when you change the file |
+|------|---------------------------------------------------------|
+| `start.sh` | Launches Gunicorn sidecar → waits for healthz → starts Node |
+| `downloader_service.py` | Python sidecar — full 6-step fallback chain |
+| `src/lib/downloader.ts` | Node orchestrator — calls sidecar, falls back to ytdlp-nodejs |
+| `src/lib/ffmpeg-semaphore.ts` | Global FFmpeg concurrency cap (default 6) |
 | `src/routes/download.ts` | `/api/v1/q` — full metadata + links |
-| `src/routes/download-v2.ts` | `/api/v2/q` — fast links |
-| `src/routes/download-v3.ts` | `/api/v3/q` — search results |
-| `src/routes/dl.ts` | `/api/dl/:token` — proxy stream or ffmpeg merge |
-| `src/routes/home.ts` | Server-rendered web UI |
-| `src/lib/ffmpeg-semaphore.ts` | Concurrency limiter (max 6 simultaneous ffmpeg processes) |
-| `build.mjs` | esbuild config |
-| `bin/yt-dlp` | yt-dlp binary (v2026.06.09) |
+| `src/routes/download-v2.ts` | `/api/v2/q` — fast title + links |
+| `src/routes/download-v3.ts` | `/api/v3/q` — search only, no download |
+| `src/routes/dl.ts` | `/api/dl/:token` — resolves token → proxy or merge |
+| `src/routes/home.ts` | Server-rendered landing page (cinematic intro) |
+| `src/routes/admin.ts` | Admin panel HTML |
+| `src/routes/admin-api.ts` | Admin SSE stream + controls |
+| `src/lib/url-store.ts` | Short-lived signed tokens for proxy/merge URLs |
+| `src/lib/cache.ts` | SWR TtlCache implementation |
+| `src/lib/dedup.ts` | In-flight promise deduplication + withTimeout |
+| `src/lib/counter.ts` | MongoDB-backed API call counter |
+| `build.mjs` | esbuild config — externals list must be kept accurate |
+| `bin/yt-dlp` | yt-dlp binary v2026.06.09 — do not replace without testing |
+| `requirements.txt` | Python deps — flask, gunicorn, pytubefix |
+| `package.json` | Node deps — `npm install --legacy-peer-deps` always |
 
 ---
 
-## API Endpoints
+## API Endpoints Reference
 
-| Endpoint | Usage | Description |
-|---|---|---|
-| `GET /api/v1/q?=URL_OR_TITLE` | `/api/v1/q?=https://youtu.be/dQw4w9WgXcQ` | Full metadata + MP4/MP3 links |
-| `GET /api/v2/q?=URL_OR_TITLE` | `/api/v2/q?=never gonna give you up` | Fast — title + links only |
-| `GET /api/v3/q?=SEARCH_QUERY` | `/api/v3/q?=lofi hip hop` | Top 10 search results |
-| `GET /api/dl/:token` | (generated internally) | Proxy stream or ffmpeg-merged MP4 |
-| `GET /api/healthz` | — | Liveness probe |
-| `GET /api/uptime` | — | Uptime + version |
-| `GET /api/stats` | — | API call counts (SSE) |
+| Endpoint | Query format | Returns |
+|----------|-------------|---------|
+| `GET /api/v1/q?=VALUE` | URL or title | Full metadata + 1080p/720p/480p/360p/mp3 links |
+| `GET /api/v2/q?=VALUE` | URL or title | title + mp4 + mp3 + qualities |
+| `GET /api/v3/q?=VALUE&?=N` | Search title (no URLs) + optional limit 1-20 | Ranked search results |
+| `GET /api/dl/:token` | — | Proxy stream or FFmpeg-merged MP4 |
+| `GET /api/healthz` | — | `{ status: "ok", version }` |
+| `GET /api/uptime` | — | Uptime seconds + version |
+| `GET /api/stats` | — | SSE stream of API counters |
 | `GET /admin` | — | Admin dashboard |
 
-**Important**: the query parameter uses an empty key — `?=VALUE` not `?url=VALUE` or `?q=VALUE`.
+**Critical:** query param key is empty string — `?=VALUE` not `?url=VALUE` or `?q=VALUE`.
 
 ---
 
 ## Environment Variables
 
 | Variable | Required | Default | Description |
-|---|---|---|---|
-| `PORT` | No | `5000` | Node.js server port |
-| `PY_PORT` | No | `8001` | Python sidecar port |
-| `MONGODB_URI` | No | — | MongoDB connection string (optional; in-memory fallback) |
-| `API_TOKEN` | No | — | Bearer token for auth (optional; open if unset) |
+|----------|----------|---------|-------------|
+| `PORT` | No | `5000` | Node.js listen port |
+| `PY_PORT` | No | `8001` | Python sidecar port (internal) |
+| `NODE_ENV` | No | — | Set `production` for 24 h auto-restart |
+| `MONGODB_URI` | No | — | MongoDB connection string |
+| `API_TOKEN` | No | — | Bearer token to lock down `/api/*` |
+| `MAX_FFMPEG_CONCURRENT` | No | `6` | FFmpeg concurrency cap |
 | `SESSION_SECRET` | No | — | Express session secret |
-| `ADMIN_PASSWORD` | No | — | Admin dashboard password |
+| `ADMIN_PASSWORD` | No | — | Admin panel password |
 
 ---
 
-## Development
+## Development Workflow
 
 ```bash
-# Install Node dependencies
+# Node deps — always use --legacy-peer-deps
 npm install --legacy-peer-deps
 
-# Install Python dependencies
+# Python deps
 pip install -r requirements.txt
 
-# Build TypeScript
+# Build TypeScript → dist/
 npm run build
 
-# Start (Python sidecar + Node)
+# Start both services
 bash start.sh
 ```
 
-The `npm install` requires `--legacy-peer-deps` due to an esbuild-plugin-pino peer dependency conflict.
+After **any** change to `src/`:
+```bash
+npm run build   # recompile
+# then restart the workflow in Replit
+```
+
+After changes to `downloader_service.py`: restart the workflow (Gunicorn reloads automatically on SIGTERM).
+
+---
+
+## Render.com Deployment
+
+| Setting | Value |
+|---------|-------|
+| Language | Node |
+| Build command | `npm install --legacy-peer-deps && pip install -r requirements.txt && npm run build` |
+| Start command | `bash start.sh` |
+| Health check path | `/api/healthz` |
+| Minimum instance | Starter ($7/mo) — FFmpeg needs ≥ 512 MB RAM |
+
+Environment variables to set on Render:
+- `NODE_ENV=production`
+- `PORT=5000`
+- `MONGODB_URI=mongodb+srv://...` (optional)
+- `API_TOKEN=...` (optional)
+- `MAX_FFMPEG_CONCURRENT=4` (lower on Starter)
+
+---
+
+## Known Constraints & Gotchas
+
+| # | Constraint | Why it matters |
+|---|-----------|----------------|
+| 1 | `npm install` requires `--legacy-peer-deps` | esbuild-plugin-pino has a peer dep conflict — omitting this flag causes install failure |
+| 2 | `youtube-dl-exec` npm package must NOT be used | Was added by mistake (wrong reference repo: Dr-Drake). Removed June 2026. |
+| 3 | `mweb` and `ios` yt-dlp clients are broken | They return only combined streams; the default `bestvideo+bestaudio` selector fails with "format not available" on yt-dlp ≥ 2026 |
+| 4 | `tv_embedded` is the best yt-dlp client | Returns 31 formats, strong bypass, no PO token needed — always try this first |
+| 5 | `bin/yt-dlp` is the canonical binary | Always use this path. System `yt-dlp` may differ. Current version: v2026.06.09 |
+| 6 | Python sidecar uses gunicorn, NOT Flask dev server | Dev server is single-threaded; gunicorn 4 workers handles concurrent requests |
+| 7 | `downloader_service.py` uses `warnings.filterwarnings("ignore")` | pytubefix v10.x deprecated `use_po_token` and `po_token_verifier` — suppress to avoid log spam |
+| 8 | `build.mjs` externals must list `ytdlp-nodejs` | It uses native `.node` bindings; bundling it breaks esbuild |
+| 9 | The API query param is an empty-string key `?=VALUE` | This is intentional design from WangWengPlayz — do not change it |
+| 10 | `dedup()` + `withTimeout()` wrap all async calls | This prevents thundering herd and enforces per-engine timeouts |
+
+---
+
+## Changelog (most recent first)
+
+| Date | Change |
+|------|--------|
+| 2026-06-24 | Removed `youtube-dl-exec` (Dr-Drake pattern). Node.js layer is now: Python sidecar → ytdlp-nodejs only. |
+| 2026-06-24 | Created `replit.md` as living agent document. |
+| 2026-06-24 | Python sidecar fallback chain reordered: `tv_embedded` first (31 fmts), then `android`, then pytubefix+PO, etc. |
+| 2026-06-24 | Added `src/lib/ffmpeg-semaphore.ts` — max 6 concurrent FFmpeg processes. |
+| 2026-06-24 | Python sidecar switched from Flask dev server to Gunicorn 4 workers in `start.sh`. |
+| 2026-06-24 | Project migrated to Replit; workflow configured as `bash start.sh`. |
 
 ---
 
 ## User Preferences
 
-- Keep `--legacy-peer-deps` for all npm installs
-- Python sidecar uses gunicorn with 4 workers for concurrency
-- The `yt-dlp` binary lives at `bin/yt-dlp` — always use this path, never rely on system yt-dlp
-- `youtube-dl-exec` is **not** used in this project — the Node.js layer only calls the Python sidecar or `ytdlp-nodejs` directly
-- Do not add Dr-Drake/yt-download patterns (youtube-dl-exec wrapper) back into the code
+- Always use `--legacy-peer-deps` for npm installs
+- Never replace `bin/yt-dlp` without testing `tv_embedded` client still works
+- Never re-add `youtube-dl-exec` or Dr-Drake patterns
+- Python sidecar owns all download logic — Node.js just orchestrates
+- Keep this file updated on every task — include `[replit.md updated]` in your reply
