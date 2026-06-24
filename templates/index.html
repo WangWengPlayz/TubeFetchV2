@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>YouTube Downloader</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>&#9654; YouTube Downloader</h1>
+            <p class="subtitle">Download YouTube videos and audio with PO Token support</p>
+        </header>
+
+        <section class="card" id="fetch-section">
+            <h2>1. Fetch Video Info</h2>
+            <div class="input-row">
+                <input type="text" id="url-input" placeholder="https://www.youtube.com/watch?v=..." />
+                <label class="toggle">
+                    <input type="checkbox" id="use-po-token"> Use PO Token
+                </label>
+                <button id="fetch-btn" onclick="fetchInfo()">Fetch</button>
+            </div>
+            <div id="fetch-status" class="status"></div>
+        </section>
+
+        <section class="card hidden" id="video-info">
+            <div class="video-meta">
+                <img id="thumbnail" src="" alt="Thumbnail" />
+                <div>
+                    <h2 id="video-title"></h2>
+                    <p id="video-author"></p>
+                    <p id="video-length"></p>
+                </div>
+            </div>
+        </section>
+
+        <section class="card hidden" id="streams-section">
+            <h2>2. Download Streams</h2>
+            <p class="hint">Select a video-only stream and an audio-only stream to merge, or pick a combined stream.</p>
+            <div class="stream-cols">
+                <div>
+                    <h3>Video Streams</h3>
+                    <div id="video-streams" class="stream-list"></div>
+                </div>
+                <div>
+                    <h3>Audio Streams</h3>
+                    <div id="audio-streams" class="stream-list"></div>
+                </div>
+                <div>
+                    <h3>Combined Streams</h3>
+                    <div id="combined-streams" class="stream-list"></div>
+                </div>
+            </div>
+            <div id="download-status" class="status"></div>
+        </section>
+
+        <section class="card hidden" id="merge-section">
+            <h2>3. Merge Video + Audio</h2>
+            <div class="merge-form">
+                <div class="input-group">
+                    <label>Video file (in downloads folder)</label>
+                    <input type="text" id="video-file" placeholder="video.mp4" />
+                </div>
+                <div class="input-group">
+                    <label>Audio file (in downloads folder)</label>
+                    <input type="text" id="audio-file" placeholder="audio.mp4" />
+                </div>
+                <div class="input-group">
+                    <label>Output filename</label>
+                    <input type="text" id="output-file" placeholder="merged_output.mp4" value="merged_output.mp4" />
+                </div>
+                <button onclick="mergeFiles()">Merge with FFmpeg</button>
+            </div>
+            <div id="merge-status" class="status"></div>
+        </section>
+
+        <section class="card" id="files-section">
+            <h2>Downloaded Files</h2>
+            <button onclick="loadFiles()" class="secondary">Refresh</button>
+            <div id="files-list" class="files-list"></div>
+        </section>
+    </div>
+
+    <script src="/static/js/app.js"></script>
+</body>
+</html>
